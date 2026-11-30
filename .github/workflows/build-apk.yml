@@ -1,0 +1,80 @@
+name: Build Dictionary APK
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+    paths:
+      - "*.zip"
+      - ".github/workflows/build-apk.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - name: Prepare Web Files & Capacitor
+        run: |
+          mkdir -p _tmp www
+          ZIP_FILE=$(ls -t *.zip | head -n 1)
+          unzip -o "$ZIP_FILE" -d _tmp
+          INDEX_DIR=$(dirname "$(find _tmp -name index.html | head -n 1)")
+          cp -r "$INDEX_DIR"/. www/
+
+          npm init -y
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+
+          cat << 'EOF' > capacitor.config.json
+          {
+            "appId": "com.vihanga.lankamegadict",
+            "appName": "Lanka Mega Dictionary",
+            "webDir": "www",
+            "server": {
+              "url": "https://vihangarasanjanawithanage39-hash.github.io/Lanka-Mega-Dictionary/",
+              "cleartext": false
+            }
+          }
+          EOF
+
+          npx cap add android
+
+          for d in android/app/src/main/res/mipmap-*; do
+            [ -f "$d/ic_launcher.png" ] && cp www/icon-512.png "$d/ic_launcher.png"
+            [ -f "$d/ic_launcher_round.png" ] && cp www/icon-512.png "$d/ic_launcher_round.png"
+            [ -f "$d/ic_launcher_foreground.png" ] && cp www/icon-512.png "$d/ic_launcher_foreground.png"
+          done
+          if [ -f android/app/src/main/res/values/ic_launcher_background.xml ]; then
+            sed -i 's|<color name="ic_launcher_background">.*</color>|<color name="ic_launcher_background">#07111e</color>|' android/app/src/main/res/values/ic_launcher_background.xml
+          fi
+
+          sed -i 's|<application|<uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <application|' android/app/src/main/AndroidManifest.xml
+
+      - name: Build & Sign Universal Release APK
+        run: |
+          keytool -genkeypair -v -keystore release.keystore -alias lankadict -keyalg RSA -keysize 2048 -validity 10000 -storepass vihanga123 -keypass vihanga123 -dname "CN=W.Vihanga Rasanjana Withanage, O=LankaMegaDict, C=LK"
+
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease
+
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          "$BUILD_TOOLS/zipalign" -v -p 4 app/build/outputs/apk/release/app-release-unsigned.apk ../aligned.apk
+          "$BUILD_TOOLS/apksigner" sign --ks ../release.keystore --ks-key-alias lankadict --ks-pass pass:vihanga123 --key-pass pass:vihanga123 --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out ../Lanka-Mega-Dictionary.apk ../aligned.apk
+          "$BUILD_TOOLS/apksigner" verify ../Lanka-Mega-Dictionary.apk
+
+      - name: Publish Direct APK to Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Lanka Mega Dictionary (Latest APK)
+          body: "Lanka Mega Dictionary — 120 Hz Offline Lexicon. Created by W.Vihanga Rasanjana Withanage"
+          files: Lanka-Mega-Dictionary.apk
